@@ -2442,6 +2442,23 @@ mdns_resp_remove_netif(struct netif *netif)
   LWIP_ERROR("mdns_resp_remove_netif: Not an active netif", (mdns != NULL), return ERR_VAL);
 
   sys_untimeout(mdns_probe_and_announce, netif);
+  /* The response and multicast timers also take the netif as their argument
+   * and use its mdns data, which is freed below: cancel them too, or one still
+   * armed (the 1/4-TTL timer runs for 30 s) fires on the freed state. */
+#if LWIP_IPV4
+  sys_untimeout(mdns_multicast_timeout_reset_ipv4, netif);
+  sys_untimeout(mdns_multicast_probe_timeout_reset_ipv4, netif);
+  sys_untimeout(mdns_multicast_timeout_25ttl_reset_ipv4, netif);
+  sys_untimeout(mdns_send_multicast_msg_delayed_ipv4, netif);
+  sys_untimeout(mdns_send_unicast_msg_delayed_ipv4, netif);
+#endif
+#if LWIP_IPV6
+  sys_untimeout(mdns_multicast_timeout_reset_ipv6, netif);
+  sys_untimeout(mdns_multicast_probe_timeout_reset_ipv6, netif);
+  sys_untimeout(mdns_multicast_timeout_25ttl_reset_ipv6, netif);
+  sys_untimeout(mdns_send_multicast_msg_delayed_ipv6, netif);
+  sys_untimeout(mdns_send_unicast_msg_delayed_ipv6, netif);
+#endif
 
   for (i = 0; i < MDNS_MAX_SERVICES; i++) {
     struct mdns_service *service = mdns->services[i];
