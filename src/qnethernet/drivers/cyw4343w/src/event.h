@@ -280,6 +280,12 @@ public:
   // (after the 12-byte SDPCM header, which goes into *hp), or 0 if there was
   // no frame. Payloads longer than the buffer are truncated.
   int read_frame(sdpcm_header_t *hp);
+  // Returns whether a header from read_frame() is a valid frame with no
+  // payload, such as a flow control update. read_frame() returns 0 for these.
+  static bool is_header_only(const sdpcm_header_t *hp) {
+    return (hp->len == sizeof(sdpcm_header_t)) &&
+           (hp->len == (hp->notlen ^ 0xffff));
+  }
 
   // Returns the receive buffer, which holds the last payload read.
   uint8_t *rx_payload() { return eventbuf; }

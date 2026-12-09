@@ -311,6 +311,9 @@ struct pbuf* proc_input(struct netif *netif, int counter) {
   for (int i = 0; (s_rxCount == 0) && (i < kMaxFramesPerLoop); i++) {
     sdpcm_header_t hdr;
     const int n = evt.read_frame(&hdr);
+    if ((n <= 0) && Event::is_header_only(&hdr)) {
+      continue;  // A frame with no payload, such as a flow control update
+    }
     if (n <= 0) {
       break;
     }

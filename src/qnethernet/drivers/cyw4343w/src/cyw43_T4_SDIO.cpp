@@ -1472,8 +1472,13 @@ int W4343WCard::ioctl_cmd_poll_device(int wait_msec, int wr, void *data, int dle
       sdpcm_header_t fh;
       int n;
       bool routedAny = false;
+      int headerOnly = 0;
       while(true) {
         n = evt.read_frame(&fh);
+        if(n <= 0 && Event::is_header_only(&fh) && headerOnly++ < 16) {
+          // A frame with no payload, such as a flow control update; skip it
+          continue;
+        }
         if(n <= 0 || fh.sw_header.chan == SDPCM_CHAN_CTRL) break;
         (void)evt.route_frame(&fh, n);
         routedAny = true;
