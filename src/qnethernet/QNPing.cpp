@@ -16,6 +16,8 @@
 #include "lwip/err.h"
 #include "lwip/icmp.h"
 #include "lwip/inet_chksum.h"
+#include "lwip/ip4.h"
+#include "lwip/netif.h"
 #include "lwip/prot/ip4.h"
 #include "lwip/prot/ip.h"
 #include "qnethernet/util/ip_tools.h"
@@ -156,11 +158,18 @@ bool Ping::send(const PingData& req) {
 
   // Must be before the gotos
   const ip_addr_t ipaddr IPADDR4_INIT(static_cast<uint32_t>(req.ip));
-#if QNETHERNET_ENABLE_RAW_FRAME_SUPPORT || \
+  // lwIP never fills in the checksum for a raw PCB, so compute it here unless
+  // the hardware that sends the packet inserts it
+#if LWIP_CHECKSUM_CTRL_PER_NETIF
+  // Several drivers are compiled in, so ask the outgoing netif
+  const bool swChksum = NETIF_CHECKSUM_ENABLED(ip4_route(ip_2_ip4(&ipaddr)),
+                                               NETIF_CHECKSUM_GEN_ICMP);
+#elif QNETHERNET_ENABLE_RAW_FRAME_SUPPORT || \
     !defined(QNETHERNET_INTERNAL_DRIVER_TEENSY41)
-  uint16_t chksum;
-#endif  // QNETHERNET_ENABLE_RAW_FRAME_SUPPORT ||
-        // !defined(QNETHERNET_INTERNAL_DRIVER_TEENSY41)
+  constexpr bool swChksum = true;
+#else
+  constexpr bool swChksum = false;
+#endif  // LWIP_CHECKSUM_CTRL_PER_NETIF
 
   err_t err = pbuf_take(p, &echo, sizeof(echo));
   if (err != ERR_OK) {
@@ -174,12 +183,11 @@ bool Ping::send(const PingData& req) {
     }
   }
 
-#if QNETHERNET_ENABLE_RAW_FRAME_SUPPORT || \
-    !defined(QNETHERNET_INTERNAL_DRIVER_TEENSY41)
-  chksum = inet_chksum(p->payload, static_cast<uint16_t>(packetSize));
-  pbuf_take_at(p, &chksum, 2, offsetof(struct icmp_echo_hdr, chksum));
-#endif  // QNETHERNET_ENABLE_RAW_FRAME_SUPPORT ||
-        // !defined(QNETHERNET_INTERNAL_DRIVER_TEENSY41)
+  if (swChksum) {
+    const uint16_t chksum =
+        inet_chksum(p->payload, static_cast<uint16_t>(packetSize));
+    pbuf_take_at(p, &chksum, 2, offsetof(struct icmp_echo_hdr, chksum));
+  }
 
   // Send the packet
   pcb_->ttl = req.ttl;
