@@ -1446,14 +1446,25 @@ int W4343WCard::ioctl_cmd_poll_device(int wait_msec, int wr, void *data, int dle
     }
   }
 */
+  // Set after a stale response (one for an earlier request) is discarded. The
+  // status bits were already cleared when that response was read, so they may
+  // not be set again for frames that are already waiting, including this
+  // request's response. Read frames directly until the response arrives or the
+  // wait runs out instead of waiting for the status bits.
+  bool drain = false;
   while (wait_msec >= 0 && ret == 0) {
     // Wait for response to be available
     wait_msec -= IOCTL_POLL_MSEC;
-    backplaneWindow_read32(SB_INT_STATUS_REG, &val);
+    val = 0;
+    if (!drain) {
+      backplaneWindow_read32(SB_INT_STATUS_REG, &val);
+    }
     // If response is waiting..
-    if(val & 0xff) {
+    if(drain || (val & 0xff)) {
       // ..request response
-      backplaneWindow_write32(SB_INT_STATUS_REG, val);
+      if (val != 0) {
+        backplaneWindow_write32(SB_INT_STATUS_REG, val);
+      }
       // Fetch frames until the response arrives. Other frames (events and
       // data) are routed to their handlers instead of being dropped, and
       // whole frames are read into the event receive buffer, so a large
@@ -1461,14 +1472,24 @@ int W4343WCard::ioctl_cmd_poll_device(int wait_msec, int wr, void *data, int dle
       sdpcm_header_t fh;
       int n;
       bool routedAny = false;
+      int headerOnly = 0;
       while(true) {
         n = evt.read_frame(&fh);
+        if(n <= 0 && Event::is_header_only(&fh) && headerOnly++ < 16) {
+          // A frame with no payload, such as a flow control update; skip it
+          continue;
+        }
         if(n <= 0 || fh.sw_header.chan == SDPCM_CHAN_CTRL) break;
         (void)evt.route_frame(&fh, n);
         routedAny = true;
       }
       if(n <= 0 && routedAny && fh.len == 0 && fh.notlen == 0) {
         // Only other frames so far; keep waiting for the response
+        delay(IOCTL_POLL_MSEC);
+        continue;
+      }
+      if(n <= 0 && drain && fh.len == 0 && fh.notlen == 0) {
+        // The response hasn't arrived yet; keep reading
         delay(IOCTL_POLL_MSEC);
         continue;
       }
@@ -1495,6 +1516,7 @@ int W4343WCard::ioctl_cmd_poll_device(int wait_msec, int wr, void *data, int dle
         printf(SER_WARN "None matching request: cmd.flags: %ld, ioctl_reqid: %d\n" SER_RESET, (rsp->cmd.flags >> 16), ioctl_reqid);
 #endif
         ret = 0;
+        drain = true;
       }
       // Exit if error response
       if(ret && (rsp->cmd.flags & 1)) {
