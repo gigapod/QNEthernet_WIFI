@@ -37,6 +37,9 @@ head -c 50000000 /dev/zero | pv | nc -N <teensy-ip> 5001
 
 (Use `nc -q0` instead of `-N` on some systems.)
 
+macOS
+head -c 10000000 /dev/zero | nc -w 5 <teensy-ip> 5001
+
 ## Expected output
 
 ```
