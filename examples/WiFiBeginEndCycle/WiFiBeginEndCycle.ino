@@ -33,6 +33,7 @@ using namespace qindesign::network;
 constexpr uint32_t kCycles = 20;
 constexpr uint32_t kDHCPTimeout = 30000;  // In milliseconds
 constexpr uint32_t kOffTime = 2000;       // Time between cycles, in milliseconds
+constexpr int kPingTries = 3;             // Pings before counting a failure
 
 // --------------------------------------------------------------------------
 //  Main Program
@@ -73,7 +74,13 @@ void setup() {
       continue;
     }
     const uint32_t ms = millis() - t0;
-    const long t = WiFi.ping(WiFi.gatewayIP());
+    // Try a few times so that one lost packet isn't counted as a failure
+    long t = -1;
+    int tries = 0;
+    while ((t < 0) && (tries < kPingTries)) {
+      t = WiFi.ping(WiFi.gatewayIP());
+      tries++;
+    }
     if (t < 0) {
       pingFailures++;
     } else {
@@ -83,9 +90,15 @@ void setup() {
     maxMs = (ms > maxMs) ? ms : maxMs;
     totalMs += ms;
     const IPAddress ip = WiFi.localIP();
-    printf("address %u.%u.%u.%u after %lu ms, ping %s\r\n",
-           ip[0], ip[1], ip[2], ip[3], static_cast<unsigned long>(ms),
-           (t >= 0) ? "ok" : "FAILED");
+    printf("address %u.%u.%u.%u after %lu ms, ping ",
+           ip[0], ip[1], ip[2], ip[3], static_cast<unsigned long>(ms));
+    if (t < 0) {
+      printf("FAILED (%d tries)\r\n", tries);
+    } else if (tries > 1) {
+      printf("ok (try %d)\r\n", tries);
+    } else {
+      printf("ok\r\n");
+    }
 
     WiFi.disconnect();
     delay(kOffTime);

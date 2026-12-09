@@ -8,7 +8,7 @@ For each cycle:
 
 1. Calls `WiFi.begin(ssid, passphrase)`.
 2. Waits up to 30 seconds for an address.
-3. Pings the gateway once.
+3. Pings the gateway, trying up to 3 times so one lost packet isn't counted as a failure.
 4. Calls `WiFi.disconnect()` and waits two seconds.
 
 Then prints how many cycles fully succeeded, the counts of each kind of failure, and the min/avg/max time to get an address.
