@@ -18,7 +18,7 @@
 #define JOIN_FAIL           3
 
 #define JOIN_TRY_USEC       10000000
-#define JOIN_RETRY_USEC     10000000
+#define JOIN_RETRY_USEC     3000000
 
 // Join event enable string.
 #define JOIN_EVTS   {EVT(WLC_E_SET_SSID), EVT(WLC_E_LINK), EVT(WLC_E_AUTH), \
