@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 // EthernetAndWiFi brings up the wired Ethernet and WiFi interfaces at the same
-// time and pings each one's gateway.
+// time, looks up a host name, and pings that host.
 //
 // This needs a Teensy 4.1 with the CYW4343W WiFi shield, and the
 // `ARDUINO_TEENSY41_CYW4343W` macro defined to `1`. Set your network's SSID
@@ -50,7 +50,7 @@ static void printAddresses(const char *name, const char *ifName, const IPAddress
            gw[2], gw[3]);
 }
 
-// Prints the result of pinging a gateway, given the ping time.
+// Prints the result of pinging a host, given the ping time.
 static void printPing(const char *name, const char *host, const IPAddress &gw, long t)
 {
     if (t >= 0)
@@ -61,6 +61,38 @@ static void printPing(const char *name, const char *host, const IPAddress &gw, l
     {
         printf("[%s] Ping %s (%u.%u.%u.%u): failed\r\n", name, host, gw[0], gw[1], gw[2], gw[3]);
     }
+}
+
+// Resolves kHostname into addr if the interface has an address and addr isn't
+// known yet. DNS servers are shared by all interfaces.
+static void resolveHost(const char *name, const IPAddress &localIP, IPAddress &addr)
+{
+    if ((localIP == INADDR_NONE) || (addr != INADDR_NONE))
+    {
+        return;
+    }
+    if (!Ethernet.hostByName(kHostname, addr))
+    {
+        printf("[%s] Failed to look up host (%s)\r\n", name, kHostname);
+    }
+    else
+    {
+        printf("[%s] Successfully resolved host (%s) to %u.%u.%u.%u\r\n", name, kHostname, addr[0], addr[1], addr[2],
+               addr[3]);
+    }
+}
+
+// Pings addr, trying a second time if the first one fails. The first packet to
+// a newly-up network can time out while the gateway's hardware address is
+// still being looked up (ARP).
+static long pingWithRetry(const IPAddress &addr)
+{
+    long t = Ethernet.ping(addr);
+    if (t < 0)
+    {
+        t = Ethernet.ping(addr);
+    }
+    return t;
 }
 
 // Program setup.
@@ -76,17 +108,17 @@ void setup()
     Ethernet.onLinkState([](bool state) { printf("[Ethernet] Link %s\r\n", state ? "ON" : "OFF"); });
 
     // Set up a callback for when the Ethernet address changes.
+    //
+    // These callbacks run from inside the network stack, in the middle of
+    // processing the DHCP reply, so they must not block. Calls like
+    // hostByName() or ping() wait on the stack and run it again from within
+    // itself. Just note the change here and do the lookup in loop().
     Ethernet.onAddressChanged([]() {
         if (Ethernet.localIP() != INADDR_NONE)
         {
             printAddresses("Ethernet", Ethernet.interfaceName(), Ethernet.localIP(), Ethernet.gatewayIP());
-
-            if (!Ethernet.hostByName(kHostname, pingAddrEth))
-                printf("[Ethernet] Failed to look up host (%s)\r\n", kHostname);
-            else
-                printf("[Ethernet] Successfully resolved host (%s) to %u.%u.%u.%u\r\n", kHostname, pingAddrEth[0],
-                       pingAddrEth[1], pingAddrEth[2], pingAddrEth[3]);
         }
+        pingAddrEth = INADDR_NONE; // Resolve again in loop()
     });
 
     WiFi.onLinkState([](bool state) { printf("[WiFi] Link %s\r\n", state ? "ON" : "OFF"); });
@@ -95,13 +127,8 @@ void setup()
         if (WiFi.localIP() != INADDR_NONE)
         {
             printAddresses("WiFi", WiFi.interfaceName(), WiFi.localIP(), WiFi.gatewayIP());
-
-            if (!WiFi.hostByName(kHostname, pingAddrWiFi))
-                printf("[WiFi] Failed to look up host (%s)\r\n", kHostname);
-            else
-                printf("[WiFi] Successfully resolved host (%s) to %u.%u.%u.%u\r\n", kHostname, pingAddrWiFi[0],
-                       pingAddrWiFi[1], pingAddrWiFi[2], pingAddrWiFi[3]);
         }
+        pingAddrWiFi = INADDR_NONE; // Resolve again in loop()
     });
 
     printf("Starting Ethernet with DHCP...\r\n");
@@ -143,33 +170,21 @@ void loop()
     static unsigned long pingTimer = millis();
     if ((millis() - pingTimer) >= kPingInterval)
     {
+        // Note: a ping is routed out the interface whose subnet holds the
+        // address, otherwise out the default interface (Ethernet, unless
+        // changed with setAsDefaultInterface()). An internet host like
+        // kHostname is on neither subnet, so both pings take the default route.
 
-        // Each ping is routed out the interface whose subnet holds the address
         // ETHERNET
-        if (pingAddrEth == INADDR_NONE)
-        {
-            if (!WiFi.hostByName(kHostname, pingAddrEth))
-                printf("[Ethernet] Failed to look up host (%s)\r\n", kHostname);
-            else
-                printf("[Ethernet] Successfully resolved host (%s) to %u.%u.%u.%u\r\n", kHostname, pingAddrEth[0],
-                       pingAddrEth[1], pingAddrEth[2], pingAddrEth[3]);
-        }
+        resolveHost("Ethernet", Ethernet.localIP(), pingAddrEth);
         if (pingAddrEth != INADDR_NONE)
-            printPing("Ethernet", kHostname, pingAddrEth, Ethernet.ping(pingAddrEth));
+            printPing("Ethernet", kHostname, pingAddrEth, pingWithRetry(pingAddrEth));
 
         // WIFI
-        // No WiFi ping address yet, try to resolve it
-        if (pingAddrWiFi == INADDR_NONE)
-        {
-            if (!WiFi.hostByName(kHostname, pingAddrWiFi))
-                printf("[WiFi] Failed to look up host (%s)\r\n", kHostname);
-            else
-
-                printf("[WiFi] Successfully resolved host (%s) to %u.%u.%u.%u\r\n", kHostname, pingAddrWiFi[0],
-                       pingAddrWiFi[1], pingAddrWiFi[2], pingAddrWiFi[3]);
-        }
+        resolveHost("WiFi", WiFi.localIP(), pingAddrWiFi);
         if (pingAddrWiFi != INADDR_NONE)
-            printPing("WiFi", kHostname, pingAddrWiFi, WiFi.ping(pingAddrWiFi));
+            printPing("WiFi", kHostname, pingAddrWiFi, pingWithRetry(pingAddrWiFi));
+
         pingTimer = millis();
     }
 }
