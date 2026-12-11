@@ -166,6 +166,10 @@ int Join::join_event_handler(EVENT_INFO *eip) {
       news = (eip->status==6) ? news|LINK_AUTH_OK : news&~LINK_AUTH_OK;
     } else if(eip->event_type == WLC_E_DISASSOC_IND) {
       news = LINK_FAIL;
+    } else if(eip->event_type == WLC_E_SET_SSID && eip->status != WLC_E_STATUS_SUCCESS) {
+      // The chip gave up on this join attempt (for example, the AP didn't
+      // answer authentication), so fail now instead of waiting out the timeout
+      news = LINK_FAIL;
     } else {
       ret = 0;
     }
@@ -234,7 +238,8 @@ int Join::link_check(void) {
 // =====================================================================
 int Join::join_check(void) {
   EVENT_INFO *eip=&event_info;
-    return((eip->join&JOIN_OK) == JOIN_OK ? 2 : eip->join == JOIN_FAIL ? -1 : 0);
+    // Compare exactly: JOIN_FAIL (3) shares a bit with JOIN_OK (2)
+    return(eip->join == JOIN_OK ? 2 : eip->join == JOIN_FAIL ? -1 : 0);
 }
 
 #endif  // QNETHERNET_INTERNAL_DRIVER_CYW4343W
