@@ -359,6 +359,24 @@ void poll(struct netif *netif) {
 #endif  // !QNETHERNET_ENABLE_PROMISCUOUS_MODE
 }
 
+// Returns whether the chip will accept another frame. If not, this reads the
+// waiting frames once, since they often carry new credit, and checks again.
+// This never waits for credit.
+static bool has_tx_credit() {
+  for (int i = 0; !evt.has_tx_credit() && (i < kMaxFramesPerLoop); i++) {
+    sdpcm_header_t hdr;
+    const int n = evt.read_frame(&hdr);
+    if ((n <= 0) && Event::is_header_only(&hdr)) {
+      continue;
+    }
+    if (n <= 0) {
+      break;
+    }
+    (void)evt.route_frame(&hdr, n);
+  }
+  return evt.has_tx_credit();
+}
+
 //==============================================================================
 // 
 //==============================================================================
@@ -366,6 +384,10 @@ err_t output(struct pbuf *p) {
   if (W4343WCard::ioctlBusy) {  // Can't use the bus now
     LINK_STATS_INC(link.drop);
     return ERR_IF;
+  }
+  if (!has_tx_credit()) {  // The chip would drop the frame
+    LINK_STATS_INC(link.drop);
+    return ERR_MEM;
   }
   // The pbuf starts with ETH_PAD_SIZE bytes of padding
   if (p->tot_len <= ETH_PAD_SIZE) {
@@ -405,6 +427,10 @@ bool output_frame(const void *frame, size_t len) {
     return false;
   }
   if (len > TXDATA_LEN) {  // event_net_tx() doesn't check
+    return false;
+  }
+  if (!has_tx_credit()) {  // The chip would drop the frame
+    LINK_STATS_INC(link.drop);
     return false;
   }
   // The frame has no padding; event_net_tx() copies it

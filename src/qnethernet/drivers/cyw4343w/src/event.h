@@ -301,6 +301,31 @@ public:
   int ip_add_eth(uint8_t *buff, MACADDR dmac, MACADDR smac, uint16_t pcol);
   uint32_t ioctl_get_event(sdpcm_header_t *hp, uint8_t *data, int maxlen);
   int event_net_tx(void *data, int len);
+
+  // TX flow control. Every received SDPCM header carries the highest sequence
+  // number the chip will accept, and the chip drops frames sent beyond it.
+  // Data and ioctl frames share one sequence space.
+
+  // Stores the credit from a received header if the header is valid.
+  void update_tx_credit(const sdpcm_header_t *hp) {
+    if ((hp->len == (hp->notlen ^ 0xffff)) &&
+        (hp->len >= sizeof(sdpcm_header_t))) {
+      sd_tx_max_seq = hp->sw_header.credit;
+    }
+  }
+  // Returns whether the chip will accept another frame. The difference is
+  // modulo 256; a "negative" one means the credit is stale.
+  bool has_tx_credit() const {
+    const uint8_t d = sd_tx_max_seq - sd_tx_seq;
+    return (d != 0) && ((d & 0x80) == 0);
+  }
+  // Restarts the sequence after a chip reset.
+  void reset_tx_credit() {
+    sd_tx_seq = 0;
+    sd_tx_max_seq = 1;
+  }
+  // Returns the sequence number for the next frame sent.
+  uint8_t next_tx_seq() { return sd_tx_seq++; }
   uint16_t htons(uint16_t w);
 
 protected:
@@ -312,7 +337,10 @@ private:
   void ip_cpy(uint8_t *dest, uint8_t *src);
   void print_ip_addr(IPADDR a);
   void print_mac_addr(MACADDR mac);
-  uint8_t sd_tx_seq;
+  // Start with credit for one frame, as WHD does, so the first ioctl can go
+  // out before any frame has been received. Its response brings real credit.
+  uint8_t sd_tx_seq = 0;
+  uint8_t sd_tx_max_seq = 1;
   alignas(4) uint8_t eventbuf[RXDATA_LEN];
   uint8_t event_mask[EVENT_MAX / 8];
   ETH_EVENT_FRAME *eep = (ETH_EVENT_FRAME *)eventbuf;

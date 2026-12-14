@@ -995,6 +995,7 @@ bool W4343WCard::begin(bool SDIOused, int8_t wlOnPin, int8_t wlIrqPin, int8_t ex
   delay(20);
   digitalWriteFast(wlOnPin, HIGH);  // Release reset to enable WLAN
   delay(185);                       // Allow the chip to come out of reset
+  evt.reset_tx_credit();            // The reset chip starts a new sequence
 
   //==============================================================================
   //Sequence is heavily influenced by the Pi Zero blog. Enhancements made to the flow by studying
@@ -1305,6 +1306,12 @@ bool W4343WCard::wifiSetup(void) {
   backplaneWindow_read32(SB_INT_STATUS_REG, &u32d.uint32);
   backplaneWindow_write32(SB_INT_STATUS_REG, 0x80);
   cardCMD53_read(SD_FUNC_RAD, SB_32BIT_WIN, data, 64, false);
+  {
+    // This first frame carries the chip's initial TX credit
+    sdpcm_header_t hdr;
+    memcpy(&hdr, data, sizeof(hdr));
+    evt.update_tx_credit(&hdr);
+  }
   dataISRReceived = false;
 #if INIT_DEBUG_MODE == true
   printf("==============================\nEnd W4343WCard::begin: %s\n==============================\n", fUseSDIO2 ? "SDIO2" : "SDIO");
@@ -1386,8 +1393,6 @@ bool had_successful_packet = false;
 // Do an IOCTL transaction, get response, optionally waiting for it
 //==============================================================================
 int W4343WCard::ioctl_cmd(int cmd, const char *name, int wait_msec, int wr, void *data, int dlen, bool logOutput) {
-  static uint8_t txseq = 1;
-
   IOCTL_MSG_T4 *msgp = &ioctl_txmsg;
   IOCTL_CMD_T4 *cmdp = &msgp->cmd;
   int namelen = name ? strlen(name)+1 : 0;
@@ -1398,7 +1403,6 @@ int W4343WCard::ioctl_cmd(int cmd, const char *name, int wait_msec, int wr, void
   memset(msgp, 0, sizeof(ioctl_txmsg));
   msgp->len = txlen;
   msgp->notlen = ~txlen & 0xffff;
-  cmdp->sw_header.seq = txseq++;
   cmdp->sw_header.hdrlen = 12;
   cmdp->cmd = cmd;
   cmdp->outlen = txdlen;
@@ -1408,6 +1412,19 @@ int W4343WCard::ioctl_cmd(int cmd, const char *name, int wait_msec, int wr, void
   // Send IOCTL command
   const bool wasBusy = ioctlBusy;
   ioctlBusy = true;
+  // Wait for TX credit, reading frames since they carry it. If none comes,
+  // send anyway rather than fail the ioctl.
+  const uint32_t creditStart = micros();
+  while (!evt.has_tx_credit() &&
+         ((micros() - creditStart) < IOCTL_BUSY_MAX_USEC)) {
+    sdpcm_header_t fh;
+    const int n = evt.read_frame(&fh);
+    if (n > 0) {
+      (void)evt.route_frame(&fh, n);
+    }
+  }
+  // The seq is taken here so it's in order with data frames
+  cmdp->sw_header.seq = evt.next_tx_seq();
   // Clear any IRQ left over from an earlier frame so it isn't taken as the
   // response to this request
   dataISRReceived = false;
