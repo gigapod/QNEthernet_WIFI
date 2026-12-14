@@ -410,7 +410,13 @@ bool W4343WCard::cardCMD53(uint32_t functionNumber, uint32_t registerAddress, ui
     uint32_t index = 0;
     while(index < wordCount) {
       // Wait for the buffer write enable flag
-      while (0 == (m_psdhc->PRES_STATE & SDHC_PRSSTAT_BWEN)) {;}
+      const uint32_t waitStart = micros();
+      while (0 == (m_psdhc->PRES_STATE & SDHC_PRSSTAT_BWEN)) {
+        if ((micros() - waitStart) > SDHC_DATA_TIMEOUT_USEC) {
+          m_transferActive = false;  // Stuck chip: fail rather than hang
+          return false;
+        }
+      }
       uint32_t writeCount = (wordCount - index) > FIFO_WML ? FIFO_WML : wordCount - index;
       for(uint32_t i = 0; i < writeCount; i++) {
         m_psdhc->DATA_BUFF_ACC_PORT = ptr[index];
@@ -427,7 +433,13 @@ bool W4343WCard::cardCMD53(uint32_t functionNumber, uint32_t registerAddress, ui
     uint32_t index = 0;
     while(index < wordCount) {
       // Wait for the buffer read enable flag
-      while (0 == (m_psdhc->PRES_STATE & SDHC_PRSSTAT_BREN)) {;}
+      const uint32_t waitStart = micros();
+      while (0 == (m_psdhc->PRES_STATE & SDHC_PRSSTAT_BREN)) {
+        if ((micros() - waitStart) > SDHC_DATA_TIMEOUT_USEC) {
+          m_transferActive = false;
+          return false;
+        }
+      }
         uint32_t readCount = (wordCount - index) > FIFO_WML ? FIFO_WML : wordCount - index;
         for(uint32_t i = 0; i < readCount; i++) {
           ptr[index] = m_psdhc->DATA_BUFF_ACC_PORT;
@@ -437,7 +449,12 @@ bool W4343WCard::cardCMD53(uint32_t functionNumber, uint32_t registerAddress, ui
       }
       //TODO test code - dummy read as occasionally more data is returned than expected Likely occurs when asking
       //TODO for more bytes than a register wants to give up. Safe to keep for now, during development.
-      while(m_psdhc->PRES_STATE & SDHC_PRSSTAT_BREN) {
+      // Bounded to one FIFO's worth of words (and time) so a stuck BREN can't hang
+      uint32_t dummyCount = 0;
+      const uint32_t dummyStart = micros();
+      while((m_psdhc->PRES_STATE & SDHC_PRSSTAT_BREN) && (dummyCount < FIFO_WML) &&
+            ((micros() - dummyStart) < SDHC_DATA_TIMEOUT_USEC)) {
+        dummyCount++;
         printf(SER_ERROR "Dummy: 0x%08lX\n" SER_RESET, m_psdhc->DATA_BUFF_ACC_PORT);
       }
       if(logOutput) printf("Read done\n");
