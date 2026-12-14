@@ -398,6 +398,13 @@ bool W4343WCard::cardCMD53(uint32_t functionNumber, uint32_t registerAddress, ui
   // Set up pointer and loop counter to transfer data
   uint32_t * ptr = (uint32_t *)buffer;
   uint16_t wordCount = (size / 4) + (size % 4 > 0 ? 1 : 0);
+  // On a failed transfer, drop the latched status (a stale CC would satisfy the
+  // next command's completion wait) and any pending stop-at-block-gap request.
+  auto abortTransfer = [this]() {
+    m_transferActive = false;
+    m_psdhc->PROT_CTRL &= ~SDHC_PROCTL_SABGREQ;
+    m_psdhc->INT_STATUS = m_psdhc->INT_STATUS;
+  };
   // Handle write data transfer
   if(write == true) {
     m_transferActive = true;
@@ -413,7 +420,7 @@ bool W4343WCard::cardCMD53(uint32_t functionNumber, uint32_t registerAddress, ui
       const uint32_t waitStart = micros();
       while (0 == (m_psdhc->PRES_STATE & SDHC_PRSSTAT_BWEN)) {
         if ((micros() - waitStart) > SDHC_DATA_TIMEOUT_USEC) {
-          m_transferActive = false;  // Stuck chip: fail rather than hang
+          abortTransfer();  // Stuck chip: fail rather than hang
           return false;
         }
       }
@@ -436,7 +443,7 @@ bool W4343WCard::cardCMD53(uint32_t functionNumber, uint32_t registerAddress, ui
       const uint32_t waitStart = micros();
       while (0 == (m_psdhc->PRES_STATE & SDHC_PRSSTAT_BREN)) {
         if ((micros() - waitStart) > SDHC_DATA_TIMEOUT_USEC) {
-          m_transferActive = false;
+          abortTransfer();  // Stuck chip: fail rather than hang
           return false;
         }
       }
@@ -462,6 +469,7 @@ bool W4343WCard::cardCMD53(uint32_t functionNumber, uint32_t registerAddress, ui
   // Wait for transfer completion
   if(waitTimeout(&W4343WCard::isBusyTransferComplete)) {
     // printf(SER_RED "%s isBusyTransferComplete\n" SER_RESET, cmdInfo);
+    abortTransfer();
     return false;  // Caller will set errorCode.
   } 
   // Wait for command completion
