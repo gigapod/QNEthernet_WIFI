@@ -988,9 +988,13 @@ bool W4343WCard::begin(bool SDIOused, int8_t wlOnPin, int8_t wlIrqPin, int8_t ex
   ///////////
   //WL_ON pin
   ///////////
-  pinMode(wlOnPin, OUTPUT);  // Pull high to activate WLAN 
-  digitalWriteFast(wlOnPin, HIGH); // Enable WLAN
-  delay(185);                      // Delay to allow reset to complete
+  // Pulse WL_ON low to hard-reset the chip. A Teensy reset (e.g. a reprogram) doesn't
+  // power-cycle the chip, so without this it can keep its old state and fail to init.
+  pinMode(wlOnPin, OUTPUT);
+  digitalWriteFast(wlOnPin, LOW);   // Hold WL_ON low to reset the chip
+  delay(20);
+  digitalWriteFast(wlOnPin, HIGH);  // Release reset to enable WLAN
+  delay(185);                       // Allow the chip to come out of reset
 
   //==============================================================================
   //Sequence is heavily influenced by the Pi Zero blog. Enhancements made to the flow by studying
