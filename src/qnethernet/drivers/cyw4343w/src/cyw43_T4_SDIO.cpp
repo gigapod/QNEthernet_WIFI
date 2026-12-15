@@ -1487,6 +1487,9 @@ int W4343WCard::ioctl_cmd(int cmd, const char *name, int wait_msec, int wr, void
   dataISRReceived = false;
   cardCMD53_write(SD_FUNC_RAD, SB_32BIT_WIN, (uint8_t *)msgp, CYW43_WRITE_BYTES_PAD(txlen), logOutput);
   const int ret = ioctl_cmd_poll_device(wait_msec, wr, data, dlen, logOutput);
+  // The poll consumed the IRQ, but frames may have queued behind the response;
+  // have proc_input() read now instead of waiting for its safety-net poll
+  dataISRReceived = true;
   ioctlBusy = wasBusy;
   return ret;
 }

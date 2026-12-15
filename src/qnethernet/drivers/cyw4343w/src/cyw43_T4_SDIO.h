@@ -46,7 +46,7 @@ class W4343WCard {
   static volatile bool ioctlBusy;
 
   // Whether the WL_IRQ pin is in use.
-  bool hasIrqPin() const { return m_wlIrqPin != -1; }
+  bool hasIrqPin() const { return m_wlIrqPin >= 0; }
   // Whether a received frame may be waiting (always true without WL_IRQ).
   bool rxPending() const;
   // Clears the chip's interrupt status so WL_IRQ deasserts. Call after reading

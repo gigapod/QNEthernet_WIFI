@@ -115,6 +115,11 @@ static uint32_t s_rxLastReadUsec = 0;
 // Whether the last read pass stopped before the chip ran out of frames.
 static bool s_rxMore = false;
 
+// During traffic, most frames can be read before WL_IRQ asserts (it can lag by
+// tens of ms), so keep reading every call for this long after a data frame.
+static constexpr uint32_t kRxBusyPollUsec = 5000;
+static uint32_t s_rxLastDataUsec = 0;
+
 // Receives data frames from the frame router and queues them for the stack.
 static void on_data_frame(const uint8_t* const frame, const int len) {
   if ((s_netif == nullptr) || !netif_is_link_up(s_netif) ||
@@ -330,10 +335,10 @@ void deinit() {
 struct pbuf* proc_input(struct netif *netif, int counter) {
   s_netif = netif;
   if (W4343WCard::ioctlBusy || (s_initState != kInitStateInitialized)) {
-    return NULL;
+    return nullptr;
   }
   if (counter >= kMaxFramesPerLoop) {  // Give the rest of the program a turn
-    return NULL;
+    return nullptr;
   }
 
   if (s_rxCount > 0) {  // Frames queued while an ioctl was waiting
@@ -341,6 +346,7 @@ struct pbuf* proc_input(struct netif *netif, int counter) {
   }
   const uint32_t now = micros();
   if (!s_rxMore && !WIFIcard.rxPending() &&
+      ((now - s_rxLastDataUsec) >= kRxBusyPollUsec) &&
       ((now - s_rxLastReadUsec) < kRxSafetyPollUsec)) {
     return nullptr;  // Nothing waiting; leave the bus alone
   }
@@ -357,6 +363,9 @@ struct pbuf* proc_input(struct netif *netif, int counter) {
     empty = read_frames(queued);
   }
   s_rxMore = !empty;
+  if (s_rxCount > 0) {
+    s_rxLastDataUsec = now;
+  }
   return rx_dequeue();
 }
 
