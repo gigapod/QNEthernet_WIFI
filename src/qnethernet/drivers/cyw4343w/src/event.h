@@ -321,8 +321,8 @@ public:
   }
   // Restarts the sequence after a chip reset.
   void reset_tx_credit() {
-    sd_tx_seq = 0;
-    sd_tx_max_seq = 1;
+    sd_tx_seq = kTxSeqStart;
+    sd_tx_max_seq = kTxMaxSeqStart;
   }
   // Returns the sequence number for the next frame sent.
   uint8_t next_tx_seq() { return sd_tx_seq++; }
@@ -339,8 +339,10 @@ private:
   void print_mac_addr(MACADDR mac);
   // Start with credit for one frame, as WHD does, so the first ioctl can go
   // out before any frame has been received. Its response brings real credit.
-  uint8_t sd_tx_seq = 0;
-  uint8_t sd_tx_max_seq = 1;
+  static constexpr uint8_t kTxSeqStart = 0;
+  static constexpr uint8_t kTxMaxSeqStart = 1;
+  uint8_t sd_tx_seq = kTxSeqStart;
+  uint8_t sd_tx_max_seq = kTxMaxSeqStart;
   alignas(4) uint8_t eventbuf[RXDATA_LEN];
   uint8_t event_mask[EVENT_MAX / 8];
   ETH_EVENT_FRAME *eep = (ETH_EVENT_FRAME *)eventbuf;

@@ -52,7 +52,7 @@ arduino-cli compile -b teensy:avr:teensy41 \
 
 (Check `teensy41.build.flags.defs` in the Teensy core's `boards.txt` for the current defaults.)
 
-- `TCP_WND` and `TCP_SND_BUF` default to `4 * TCP_MSS`.
+- `TCP_WND` and `TCP_SND_BUF` default to `4 * TCP_MSS` (`TCP_WND` is 16 KiB with TLS).
 - `MEMP_NUM_TCP_SEG` follows the send queue length automatically.
 - `KHZ_WIFI_CLK` defaults to 33000. 50000 only works with short, clean wiring between the Teensy and the WiFi board.
 
