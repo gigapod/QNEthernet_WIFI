@@ -40,6 +40,22 @@ head -c 50000000 /dev/zero | pv | nc -N <teensy-ip> 5001
 macOS
 head -c 10000000 /dev/zero | nc -w 5 <teensy-ip> 5001
 
+## Tuning for higher throughput
+
+The defaults keep RAM use low. To trade RAM for TCP receive speed, raise the lwIP window and the SDIO clock. The Teensy core ignores `build.extra_flags`, so pass the flags through `build.flags.defs` (the only place that reaches the library and lwIP), keeping the core's own defaults:
+
+```
+arduino-cli compile -b teensy:avr:teensy41 \
+  --build-property "build.flags.defs=-D__IMXRT1062__ -DTEENSYDUINO=160 -DTCP_SND_BUF=(16*TCP_MSS) -DTCP_WND=(16*TCP_MSS) -DKHZ_WIFI_CLK=50000" \
+  <sketch-dir>
+```
+
+(Check `teensy41.build.flags.defs` in the Teensy core's `boards.txt` for the current defaults.)
+
+- `TCP_WND` and `TCP_SND_BUF` default to `4 * TCP_MSS` (`TCP_WND` is 16 KiB with TLS).
+- `MEMP_NUM_TCP_SEG` follows the send queue length automatically.
+- `KHZ_WIFI_CLK` defaults to 33000. 50000 only works with short, clean wiring between the Teensy and the WiFi board.
+
 ## Expected output
 
 ```

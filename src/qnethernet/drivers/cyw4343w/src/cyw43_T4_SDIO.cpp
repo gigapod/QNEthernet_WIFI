@@ -398,6 +398,13 @@ bool W4343WCard::cardCMD53(uint32_t functionNumber, uint32_t registerAddress, ui
   // Set up pointer and loop counter to transfer data
   uint32_t * ptr = (uint32_t *)buffer;
   uint16_t wordCount = (size / 4) + (size % 4 > 0 ? 1 : 0);
+  // On a failed transfer, drop the latched status (a stale CC would satisfy the
+  // next command's completion wait) and any pending stop-at-block-gap request.
+  auto abortTransfer = [this]() {
+    m_transferActive = false;
+    m_psdhc->PROT_CTRL &= ~SDHC_PROCTL_SABGREQ;
+    m_psdhc->INT_STATUS = m_psdhc->INT_STATUS;
+  };
   // Handle write data transfer
   if(write == true) {
     m_transferActive = true;
@@ -410,7 +417,13 @@ bool W4343WCard::cardCMD53(uint32_t functionNumber, uint32_t registerAddress, ui
     uint32_t index = 0;
     while(index < wordCount) {
       // Wait for the buffer write enable flag
-      while (0 == (m_psdhc->PRES_STATE & SDHC_PRSSTAT_BWEN)) {;}
+      const uint32_t waitStart = micros();
+      while (0 == (m_psdhc->PRES_STATE & SDHC_PRSSTAT_BWEN)) {
+        if ((micros() - waitStart) > SDHC_DATA_TIMEOUT_USEC) {
+          abortTransfer();  // Stuck chip: fail rather than hang
+          return false;
+        }
+      }
       uint32_t writeCount = (wordCount - index) > FIFO_WML ? FIFO_WML : wordCount - index;
       for(uint32_t i = 0; i < writeCount; i++) {
         m_psdhc->DATA_BUFF_ACC_PORT = ptr[index];
@@ -427,7 +440,13 @@ bool W4343WCard::cardCMD53(uint32_t functionNumber, uint32_t registerAddress, ui
     uint32_t index = 0;
     while(index < wordCount) {
       // Wait for the buffer read enable flag
-      while (0 == (m_psdhc->PRES_STATE & SDHC_PRSSTAT_BREN)) {;}
+      const uint32_t waitStart = micros();
+      while (0 == (m_psdhc->PRES_STATE & SDHC_PRSSTAT_BREN)) {
+        if ((micros() - waitStart) > SDHC_DATA_TIMEOUT_USEC) {
+          abortTransfer();  // Stuck chip: fail rather than hang
+          return false;
+        }
+      }
         uint32_t readCount = (wordCount - index) > FIFO_WML ? FIFO_WML : wordCount - index;
         for(uint32_t i = 0; i < readCount; i++) {
           ptr[index] = m_psdhc->DATA_BUFF_ACC_PORT;
@@ -437,7 +456,12 @@ bool W4343WCard::cardCMD53(uint32_t functionNumber, uint32_t registerAddress, ui
       }
       //TODO test code - dummy read as occasionally more data is returned than expected Likely occurs when asking
       //TODO for more bytes than a register wants to give up. Safe to keep for now, during development.
-      while(m_psdhc->PRES_STATE & SDHC_PRSSTAT_BREN) {
+      // Bounded to one FIFO's worth of words (and time) so a stuck BREN can't hang
+      uint32_t dummyCount = 0;
+      const uint32_t dummyStart = micros();
+      while((m_psdhc->PRES_STATE & SDHC_PRSSTAT_BREN) && (dummyCount < FIFO_WML) &&
+            ((micros() - dummyStart) < SDHC_DATA_TIMEOUT_USEC)) {
+        dummyCount++;
         printf(SER_ERROR "Dummy: 0x%08lX\n" SER_RESET, m_psdhc->DATA_BUFF_ACC_PORT);
       }
       if(logOutput) printf("Read done\n");
@@ -445,6 +469,7 @@ bool W4343WCard::cardCMD53(uint32_t functionNumber, uint32_t registerAddress, ui
   // Wait for transfer completion
   if(waitTimeout(&W4343WCard::isBusyTransferComplete)) {
     // printf(SER_RED "%s isBusyTransferComplete\n" SER_RESET, cmdInfo);
+    abortTransfer();
     return false;  // Caller will set errorCode.
   } 
   // Wait for command completion
@@ -694,6 +719,37 @@ bool W4343WCard::configureOOBInterrupt() {
   cardCMD52_write(SD_FUNC_BUS, BUS_SEP_INT_CTL, readResponse);
   //TODO any validation?
   return true;
+}
+//==============================================================================
+
+//==============================================================================
+// Returns whether a frame may be waiting: the edge was seen or WL_IRQ is still
+// asserted. configureOOBInterrupt() doesn't set SDIO_CCCR_BRCM_SEPINT_ACT_HI,
+// so WL_IRQ is active low. Without the pin, always true.
+//==============================================================================
+bool W4343WCard::rxPending() const {
+  if (!hasIrqPin()) {
+    return true;
+  }
+  return dataISRReceived || (digitalRead(m_wlIrqPin) == LOW);
+}
+//==============================================================================
+
+//==============================================================================
+// Clears the interrupt status bits that assert WL_IRQ, so it deasserts and
+// the next frame gives a new edge. Call when no frames are waiting.
+//==============================================================================
+void W4343WCard::clearRxInterrupt() {
+  // Clear the flag first so an edge during the clear isn't lost
+  dataISRReceived = false;
+  uint32_t val = 0;
+  if (!backplaneWindow_read32(SB_INT_STATUS_REG, &val)) {
+    return;
+  }
+  val &= SB_INT_HOST_BITS;
+  if (val != 0) {
+    (void)backplaneWindow_write32(SB_INT_STATUS_REG, val);
+  }
 }
 //==============================================================================
 
@@ -995,6 +1051,7 @@ bool W4343WCard::begin(bool SDIOused, int8_t wlOnPin, int8_t wlIrqPin, int8_t ex
   delay(20);
   digitalWriteFast(wlOnPin, HIGH);  // Release reset to enable WLAN
   delay(185);                       // Allow the chip to come out of reset
+  evt.reset_tx_credit();            // The reset chip starts a new sequence
 
   //==============================================================================
   //Sequence is heavily influenced by the Pi Zero blog. Enhancements made to the flow by studying
@@ -1282,7 +1339,7 @@ bool W4343WCard::wifiSetup(void) {
   //Disable pullups 
   cardCMD52_write(SD_FUNC_BAK, BAK_PULLUP_REG, 0);
   cardCMD52_read(SD_FUNC_BAK, BAK_PULLUP_REG, &readResponse);
-  backplaneWindow_write32(SB_INT_HOST_MASK_REG, 0x200000F0);
+  backplaneWindow_write32(SB_INT_HOST_MASK_REG, SB_INT_HOST_BITS);
   backplaneWindow_read32(SR_CONTROL1, &u32d.uint32);
   //[19.282972]
   setBackplaneWindow(BAK_BASE_ADDR);
@@ -1305,6 +1362,12 @@ bool W4343WCard::wifiSetup(void) {
   backplaneWindow_read32(SB_INT_STATUS_REG, &u32d.uint32);
   backplaneWindow_write32(SB_INT_STATUS_REG, 0x80);
   cardCMD53_read(SD_FUNC_RAD, SB_32BIT_WIN, data, 64, false);
+  {
+    // This first frame carries the chip's initial TX credit
+    sdpcm_header_t hdr;
+    memcpy(&hdr, data, sizeof(hdr));
+    evt.update_tx_credit(&hdr);
+  }
   dataISRReceived = false;
 #if INIT_DEBUG_MODE == true
   printf("==============================\nEnd W4343WCard::begin: %s\n==============================\n", fUseSDIO2 ? "SDIO2" : "SDIO");
@@ -1380,14 +1443,10 @@ int W4343WCard::ioctl_rd_data(int cmd, int wait_msec, void *data, int len) {
 
 //==============================================================================
 
-bool had_successful_packet = false;
-
 //==============================================================================
 // Do an IOCTL transaction, get response, optionally waiting for it
 //==============================================================================
 int W4343WCard::ioctl_cmd(int cmd, const char *name, int wait_msec, int wr, void *data, int dlen, bool logOutput) {
-  static uint8_t txseq = 1;
-
   IOCTL_MSG_T4 *msgp = &ioctl_txmsg;
   IOCTL_CMD_T4 *cmdp = &msgp->cmd;
   int namelen = name ? strlen(name)+1 : 0;
@@ -1398,7 +1457,6 @@ int W4343WCard::ioctl_cmd(int cmd, const char *name, int wait_msec, int wr, void
   memset(msgp, 0, sizeof(ioctl_txmsg));
   msgp->len = txlen;
   msgp->notlen = ~txlen & 0xffff;
-  cmdp->sw_header.seq = txseq++;
   cmdp->sw_header.hdrlen = 12;
   cmdp->cmd = cmd;
   cmdp->outlen = txdlen;
@@ -1408,11 +1466,30 @@ int W4343WCard::ioctl_cmd(int cmd, const char *name, int wait_msec, int wr, void
   // Send IOCTL command
   const bool wasBusy = ioctlBusy;
   ioctlBusy = true;
+  // Wait for TX credit, reading frames since they carry it. If none comes,
+  // send anyway rather than fail the ioctl.
+  const uint32_t creditStart = micros();
+  while (!evt.has_tx_credit() &&
+         ((micros() - creditStart) < IOCTL_BUSY_MAX_USEC)) {
+    sdpcm_header_t fh;
+    const int n = evt.read_frame(&fh);
+    if (n > 0) {
+      (void)evt.route_frame(&fh, n);
+    } else if (!Event::is_header_only(&fh)) {
+      // No frame waiting: pause rather than spin on the bus
+      delayMicroseconds(IOCTL_CREDIT_POLL_USEC);
+    }
+  }
+  // The seq is taken here so it's in order with data frames
+  cmdp->sw_header.seq = evt.next_tx_seq();
   // Clear any IRQ left over from an earlier frame so it isn't taken as the
   // response to this request
   dataISRReceived = false;
   cardCMD53_write(SD_FUNC_RAD, SB_32BIT_WIN, (uint8_t *)msgp, CYW43_WRITE_BYTES_PAD(txlen), logOutput);
   const int ret = ioctl_cmd_poll_device(wait_msec, wr, data, dlen, logOutput);
+  // The poll consumed the IRQ, but frames may have queued behind the response;
+  // have proc_input() read now instead of waiting for its safety-net poll
+  dataISRReceived = true;
   ioctlBusy = wasBusy;
   return ret;
 }
@@ -1439,17 +1516,6 @@ int W4343WCard::ioctl_cmd_poll_device(int wait_msec, int wr, void *data, int dle
 //  printf(SER_MAGENTA " - IRQ response in %lduS\n", micros()-start);
   dataISRReceived = false;
   ioctl_wait(IOCTL_WAIT_USEC);
-/*
-  if (had_successful_packet == false) {
-    // Clear interrupt status so that HOST_WAKE/SDIO line is cleared
-    uint32_t int_status = backplaneWindow_read32(SB_INT_STATUS_REG, &val);
-    printf("val: 0x%02X\n", val);
-    if (val & 0x000000f0) {
-      printf(SER_WARN "Clearing SDIO_INT_STATUS 0x%lx\n" SER_RESET, (int)(val & 0xf0));
-      backplaneWindow_write32(SB_INT_STATUS_REG, val & 0xf0);
-    }
-  }
-*/
   // Set after a stale response (one for an earlier request) is discarded. The
   // status bits were already cleared when that response was read, so they may
   // not be set again for frames that are already waiting, including this
@@ -1503,13 +1569,11 @@ int W4343WCard::ioctl_cmd_poll_device(int wait_msec, int wr, void *data, int dle
 #if USE_DEBUG_MODE == true
           printf(SER_ERROR "No packets\n" SER_RESET);
 #endif
-          had_successful_packet = false;
           return 1;
         }
         printf(SER_ERROR "Header mismatch 0x%04x ^ 0x%04x\n" SER_RESET, fh.len, fh.notlen);
         return 0;
       }
-      had_successful_packet = true;
       memcpy(rsp, &fh, sizeof(fh));
       memcpy((uint8_t *)rsp + sizeof(fh), evt.rx_payload(),
              MIN((size_t)n, sizeof(ioctl_rxmsg) - sizeof(fh)));

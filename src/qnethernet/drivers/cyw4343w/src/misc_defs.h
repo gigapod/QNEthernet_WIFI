@@ -67,14 +67,16 @@
 //==============================================================================
 // Un-comment to enable multicast.
 //==============================================================================
+#ifndef KHZ_WIFI_CLK  // Overridable, e.g. -DKHZ_WIFI_CLK=50000
 #if WIFI_DEVICE == CYW43439 
-#define KHZ_WIFI_CLK  33000; // Max SDHC speed for CYW43439 will work 50000 KHz with
+#define KHZ_WIFI_CLK  33000  // Max SDHC speed for CYW43439 will work 50000 KHz with
                              // short connections to T4.1.
 #endif
 #if WIFI_DEVICE == CYW4343W 
-#define KHZ_WIFI_CLK  33000; //Max SDHC speed for CYW4343W may work 50000 KHz with
+#define KHZ_WIFI_CLK  33000  //Max SDHC speed for CYW4343W may work 50000 KHz with
                              // short connections to T4.1. (Not Tested)
 #endif
+#endif  // !KHZ_WIFI_CLK
 
 //==============================================================================
 // Un-comment to enable multicast.

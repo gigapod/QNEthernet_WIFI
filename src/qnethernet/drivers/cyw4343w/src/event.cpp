@@ -232,6 +232,9 @@ uint32_t Event::ioctl_get_event(sdpcm_header_t *hp, uint8_t *data, int maxlen) {
   bool res = false;
   hp->len = 0;
   res = WIFIcard.cardCMD53_read(SD_FUNC_RAD, SB_32BIT_WIN, (uint8_t *)hp, sizeof(sdpcm_header_t), false);
+  if (res) {
+    update_tx_credit(hp);  // Header-only frames carry credit too
+  }
   if(res == true && hp->len > sizeof(sdpcm_header_t) && hp->notlen > 0 && hp->len == (hp->notlen^0xffff)) {
     dlen = hp->len - sizeof(sdpcm_header_t);  //Strip off sdpcm_header_t.
     while (n < dlen && n < maxlen) {
@@ -260,7 +263,7 @@ int Event::event_net_tx(void *data, int len) {
   int txlen = sizeof(SDPCM_HDR)+2+sizeof(BDC_HDR_T4)+len;
   txp->sdpcm.len = txlen;
   txp->sdpcm.notlen = ~txp->sdpcm.len;
-  txp->sdpcm.seq = sd_tx_seq++;
+  txp->sdpcm.seq = next_tx_seq();
   memcpy(txp->data, (uint8_t *)data, len);
   while (txlen & 3) dp[txlen++] = 0;
   // A byte-mode CMD53 carries at most 512 bytes (its byte count is 9 bits;

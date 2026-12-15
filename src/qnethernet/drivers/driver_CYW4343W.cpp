@@ -85,6 +85,41 @@ static void rx_clear() {
   }
 }
 
+// Reads and routes up to kMaxFramesPerLoop frames, stopping early when done()
+// returns true or when the receive queue is full (further data frames would be
+// dropped). Returns whether reading stopped because the chip had no more
+// frames.
+static bool read_frames(bool (*const done)()) {
+  for (int i = 0; i < kMaxFramesPerLoop; i++) {
+    if (done() || (s_rxCount >= kRxQueueSize)) {
+      return false;
+    }
+    sdpcm_header_t hdr;
+    const int n = evt.read_frame(&hdr);
+    if ((n <= 0) && Event::is_header_only(&hdr)) {
+      continue;  // A frame with no payload, such as a flow control update
+    }
+    if (n <= 0) {
+      return true;
+    }
+    (void)evt.route_frame(&hdr, n);
+  }
+  return false;
+}
+
+// proc_input() reads the bus only when a frame may be waiting. This poll
+// interval covers a missed WL_IRQ edge.
+static constexpr uint32_t kRxSafetyPollUsec = 10000;
+static uint32_t s_rxLastReadUsec = 0;
+
+// Whether the last read pass stopped before the chip ran out of frames.
+static bool s_rxMore = false;
+
+// During traffic, most frames can be read before WL_IRQ asserts (it can lag by
+// tens of ms), so keep reading every call for this long after a data frame.
+static constexpr uint32_t kRxBusyPollUsec = 5000;
+static uint32_t s_rxLastDataUsec = 0;
+
 // Receives data frames from the frame router and queues them for the stack.
 static void on_data_frame(const uint8_t* const frame, const int len) {
   if ((s_netif == nullptr) || !netif_is_link_up(s_netif) ||
@@ -300,24 +335,36 @@ void deinit() {
 struct pbuf* proc_input(struct netif *netif, int counter) {
   s_netif = netif;
   if (W4343WCard::ioctlBusy || (s_initState != kInitStateInitialized)) {
-    return NULL;
+    return nullptr;
   }
   if (counter >= kMaxFramesPerLoop) {  // Give the rest of the program a turn
-    return NULL;
+    return nullptr;
   }
+
+  if (s_rxCount > 0) {  // Frames queued while an ioctl was waiting
+    return rx_dequeue();
+  }
+  const uint32_t now = micros();
+  if (!s_rxMore && !WIFIcard.rxPending() &&
+      ((now - s_rxLastDataUsec) >= kRxBusyPollUsec) &&
+      ((now - s_rxLastReadUsec) < kRxSafetyPollUsec)) {
+    return nullptr;  // Nothing waiting; leave the bus alone
+  }
+  s_rxLastReadUsec = now;
 
   // Read frames until there's a data frame to return; events are handled
   // along the way
-  for (int i = 0; (s_rxCount == 0) && (i < kMaxFramesPerLoop); i++) {
-    sdpcm_header_t hdr;
-    const int n = evt.read_frame(&hdr);
-    if ((n <= 0) && Event::is_header_only(&hdr)) {
-      continue;  // A frame with no payload, such as a flow control update
-    }
-    if (n <= 0) {
-      break;
-    }
-    (void)evt.route_frame(&hdr, n);
+  const auto queued = []() { return s_rxCount > 0; };
+  bool empty = read_frames(queued);
+  if (empty && WIFIcard.hasIrqPin()) {
+    // Clear the status so WL_IRQ deasserts, then read once more: a frame that
+    // arrived after the last read had its indication cleared too.
+    WIFIcard.clearRxInterrupt();
+    empty = read_frames(queued);
+  }
+  s_rxMore = !empty;
+  if (s_rxCount > 0) {
+    s_rxLastDataUsec = now;
   }
   return rx_dequeue();
 }
@@ -359,6 +406,14 @@ void poll(struct netif *netif) {
 #endif  // !QNETHERNET_ENABLE_PROMISCUOUS_MODE
 }
 
+// Returns whether the chip will accept another frame. If not, this reads the
+// waiting frames once, since they often carry new credit, and checks again.
+// This never waits for credit.
+static bool has_tx_credit() {
+  (void)read_frames([]() { return evt.has_tx_credit(); });
+  return evt.has_tx_credit();
+}
+
 //==============================================================================
 // 
 //==============================================================================
@@ -366,6 +421,10 @@ err_t output(struct pbuf *p) {
   if (W4343WCard::ioctlBusy) {  // Can't use the bus now
     LINK_STATS_INC(link.drop);
     return ERR_IF;
+  }
+  if (!has_tx_credit()) {  // The chip would drop the frame
+    LINK_STATS_INC(link.drop);
+    return ERR_MEM;
   }
   // The pbuf starts with ETH_PAD_SIZE bytes of padding
   if (p->tot_len <= ETH_PAD_SIZE) {
@@ -405,6 +464,10 @@ bool output_frame(const void *frame, size_t len) {
     return false;
   }
   if (len > TXDATA_LEN) {  // event_net_tx() doesn't check
+    return false;
+  }
+  if (!has_tx_credit()) {  // The chip would drop the frame
+    LINK_STATS_INC(link.drop);
     return false;
   }
   // The frame has no padding; event_net_tx() copies it

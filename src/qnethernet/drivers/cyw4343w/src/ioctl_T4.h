@@ -40,6 +40,7 @@
 #define IOCTL_WAIT_USEC     2000 //2000
 #define IOCTL_IRQ_WAIT_USEC 5000    // Max wait for the response IRQ before polling
 #define IOCTL_BUSY_MAX_USEC 100000  // Max wait for the bus to go idle
+#define IOCTL_CREDIT_POLL_USEC 100  // Pause between reads while waiting for TX credit
 #define MAX_CHUNK_LEN       400
 
 #define IOCTL_MAX_BLKLEN_T4 512  // cyw43_T4_SDIO needs this.

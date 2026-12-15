@@ -315,6 +315,7 @@ const uint32_t MAX_BLKCNT = 0XFFFF;
 const uint32_t FIFO_WML = 16;
 const uint32_t CMD8_RETRIES = 3;
 const uint32_t BUSY_TIMEOUT_MICROS = 1000000;
+#define SDHC_DATA_TIMEOUT_USEC 100000
 //==============================================================================
 const uint32_t SDHC_IRQSTATEN_MASK =
                SDHC_IRQSTATEN_DMAESEN | SDHC_IRQSTATEN_AC12ESEN |

@@ -71,7 +71,10 @@ void qnethernet_hal_check_core_locking(const char* file, int line,
 #ifndef MEMP_NUM_TCP_PCB_LISTEN
 // #define MEMP_NUM_TCP_PCB_LISTEN            8
 #endif  // !MEMP_NUM_TCP_PCB_LISTEN
-// #define MEMP_NUM_TCP_SEG                   16
+// Segments must cover the send queue (lwIP's sanity check requires it)
+#ifndef MEMP_NUM_TCP_SEG
+#define MEMP_NUM_TCP_SEG                   (((TCP_SND_QUEUELEN) > 16) ? (TCP_SND_QUEUELEN) : 16)
+#endif  // !MEMP_NUM_TCP_SEG
 // #define MEMP_NUM_ALTCP_PCB                 MEMP_NUM_TCP_PCB
 // #define MEMP_NUM_REASSDATA                 5
 // #define MEMP_NUM_FRAG_PBUF                 15
@@ -233,8 +236,15 @@ void qnethernet_hal_check_core_locking(const char* file, int line,
 #define TCP_MSS                    ((MTU) - 40)  /* 536 */
 // #define TCP_CALCULATE_EFF_SEND_MSS 1
 // #define LWIP_TCP_RTO_TIME          3000
+// TCP_SND_BUF and TCP_WND can be raised (e.g. 16 * TCP_MSS) with -D flags for
+// higher WiFi TCP throughput, at a RAM cost.
+#ifndef TCP_SND_BUF
 #define TCP_SND_BUF                (4 * (TCP_MSS))  /* (2 * TCP_MSS) */
-// #define TCP_SND_QUEUELEN           ((4 * (TCP_SND_BUF) + (TCP_MSS - 1))/(TCP_MSS))
+#endif  // !TCP_SND_BUF
+// lwIP's default queue length, stated here so MEMP_NUM_TCP_SEG can follow it
+#ifndef TCP_SND_QUEUELEN
+#define TCP_SND_QUEUELEN           ((4 * (TCP_SND_BUF) + (TCP_MSS - 1))/(TCP_MSS))
+#endif  // !TCP_SND_QUEUELEN
 /* #define TCP_SNDLOWAT \
    LWIP_MIN(LWIP_MAX(((TCP_SND_BUF)/2), (2 * TCP_MSS) + 1), (TCP_SND_BUF) - 1)*/
 // #define TCP_SNDQUEUELOWAT LWIP_MAX(((TCP_SND_QUEUELEN)/2), 5)
@@ -266,7 +276,7 @@ void qnethernet_hal_check_core_locking(const char* file, int line,
 #if LWIP_ALTCP && LWIP_ALTCP_TLS
 #define TCP_WND                    (16 * 1024)  /* 16KiB for TLS */
 #else
-// #define TCP_WND                    (4 * TCP_MSS)
+#define TCP_WND                    (4 * (TCP_MSS))
 #endif  // LWIP_ALTCP && LWIP_ALTCP_TLS
 #endif  // !TCP_WND
 
