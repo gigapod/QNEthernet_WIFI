@@ -723,6 +723,37 @@ bool W4343WCard::configureOOBInterrupt() {
 //==============================================================================
 
 //==============================================================================
+// Returns whether a frame may be waiting: the edge was seen or WL_IRQ is still
+// asserted. configureOOBInterrupt() doesn't set SDIO_CCCR_BRCM_SEPINT_ACT_HI,
+// so WL_IRQ is active low. Without the pin, always true.
+//==============================================================================
+bool W4343WCard::rxPending() const {
+  if (!hasIrqPin()) {
+    return true;
+  }
+  return dataISRReceived || (digitalRead(m_wlIrqPin) == LOW);
+}
+//==============================================================================
+
+//==============================================================================
+// Clears the interrupt status bits that assert WL_IRQ, so it deasserts and
+// the next frame gives a new edge. Call when no frames are waiting.
+//==============================================================================
+void W4343WCard::clearRxInterrupt() {
+  // Clear the flag first so an edge during the clear isn't lost
+  dataISRReceived = false;
+  uint32_t val = 0;
+  if (!backplaneWindow_read32(SB_INT_STATUS_REG, &val)) {
+    return;
+  }
+  val &= SB_INT_HOST_BITS;
+  if (val != 0) {
+    (void)backplaneWindow_write32(SB_INT_STATUS_REG, val);
+  }
+}
+//==============================================================================
+
+//==============================================================================
 // WLAN interrpupt handler.
 //==============================================================================
 void W4343WCard::onWLIRQInterruptHandler() {
@@ -1308,7 +1339,7 @@ bool W4343WCard::wifiSetup(void) {
   //Disable pullups 
   cardCMD52_write(SD_FUNC_BAK, BAK_PULLUP_REG, 0);
   cardCMD52_read(SD_FUNC_BAK, BAK_PULLUP_REG, &readResponse);
-  backplaneWindow_write32(SB_INT_HOST_MASK_REG, 0x200000F0);
+  backplaneWindow_write32(SB_INT_HOST_MASK_REG, SB_INT_HOST_BITS);
   backplaneWindow_read32(SR_CONTROL1, &u32d.uint32);
   //[19.282972]
   setBackplaneWindow(BAK_BASE_ADDR);
@@ -1412,8 +1443,6 @@ int W4343WCard::ioctl_rd_data(int cmd, int wait_msec, void *data, int len) {
 
 //==============================================================================
 
-bool had_successful_packet = false;
-
 //==============================================================================
 // Do an IOCTL transaction, get response, optionally waiting for it
 //==============================================================================
@@ -1446,6 +1475,9 @@ int W4343WCard::ioctl_cmd(int cmd, const char *name, int wait_msec, int wr, void
     const int n = evt.read_frame(&fh);
     if (n > 0) {
       (void)evt.route_frame(&fh, n);
+    } else if (!Event::is_header_only(&fh)) {
+      // No frame waiting: pause rather than spin on the bus
+      delayMicroseconds(IOCTL_CREDIT_POLL_USEC);
     }
   }
   // The seq is taken here so it's in order with data frames
@@ -1481,17 +1513,6 @@ int W4343WCard::ioctl_cmd_poll_device(int wait_msec, int wr, void *data, int dle
 //  printf(SER_MAGENTA " - IRQ response in %lduS\n", micros()-start);
   dataISRReceived = false;
   ioctl_wait(IOCTL_WAIT_USEC);
-/*
-  if (had_successful_packet == false) {
-    // Clear interrupt status so that HOST_WAKE/SDIO line is cleared
-    uint32_t int_status = backplaneWindow_read32(SB_INT_STATUS_REG, &val);
-    printf("val: 0x%02X\n", val);
-    if (val & 0x000000f0) {
-      printf(SER_WARN "Clearing SDIO_INT_STATUS 0x%lx\n" SER_RESET, (int)(val & 0xf0));
-      backplaneWindow_write32(SB_INT_STATUS_REG, val & 0xf0);
-    }
-  }
-*/
   // Set after a stale response (one for an earlier request) is discarded. The
   // status bits were already cleared when that response was read, so they may
   // not be set again for frames that are already waiting, including this
@@ -1545,13 +1566,11 @@ int W4343WCard::ioctl_cmd_poll_device(int wait_msec, int wr, void *data, int dle
 #if USE_DEBUG_MODE == true
           printf(SER_ERROR "No packets\n" SER_RESET);
 #endif
-          had_successful_packet = false;
           return 1;
         }
         printf(SER_ERROR "Header mismatch 0x%04x ^ 0x%04x\n" SER_RESET, fh.len, fh.notlen);
         return 0;
       }
-      had_successful_packet = true;
       memcpy(rsp, &fh, sizeof(fh));
       memcpy((uint8_t *)rsp + sizeof(fh), evt.rx_payload(),
              MIN((size_t)n, sizeof(ioctl_rxmsg) - sizeof(fh)));

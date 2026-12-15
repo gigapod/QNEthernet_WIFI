@@ -90,6 +90,13 @@
 #define SB_BASE_ADDR            (BAK_BASE_ADDR+0x2000)  // SDIO_BASE_ADDRESS
 #define SB_INT_STATUS_REG       (SB_BASE_ADDR +0x20)    // SDIO_INT_STATUS
 #define SB_INT_HOST_MASK_REG    (SB_BASE_ADDR +0x24)    // SDIO_INT_HOST_MASK
+// SB_INT_STATUS_REG bits that assert WL_IRQ (the host mask): the four
+// to-host mailbox software interrupts (I_HMB_SW0-3: flow control state and
+// change, frame indication, mailbox data) and chip active (I_CHIPACTIVE).
+// Write 1 to clear.
+#define SB_INT_HMB_SW_MASK      0x000000F0
+#define SB_INT_CHIPACTIVE       0x20000000
+#define SB_INT_HOST_BITS        (SB_INT_HMB_SW_MASK | SB_INT_CHIPACTIVE)
 #define SB_FUNC_INT_MASK_REG    (SB_BASE_ADDR +0x34)    // SDIO_FUNCTION_INT_MASK
 #define SB_TO_SB_MBOX_REG       (SB_BASE_ADDR +0x40)    // SDIO_TO_SB_MAILBOX
 #define SB_TO_SB_MBOX_DATA_REG  (SB_BASE_ADDR +0x48)    // SDIO_TO_SB_MAILBOX_DATA
